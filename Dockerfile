@@ -1,7 +1,8 @@
 FROM golang:1.26-alpine AS build
 WORKDIR /src
 COPY go.mod main.go main_test.go index.html ./
-RUN go test ./... && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /derbent .
+ARG BUILD_REVISION=""
+RUN go test ./... && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.buildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ) -X main.buildRevision=$BUILD_REVISION" -o /derbent .
 FROM alpine:3.23
 RUN apk add --no-cache ca-certificates && adduser -D -H -u 10001 app
 COPY --from=build /derbent /usr/local/bin/derbent
