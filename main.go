@@ -147,6 +147,23 @@ func (s *service) handler() http.Handler {
   select{case active<-struct{}{}:defer func(){<-active}();default:writeJSON(w,429,map[string]string{"error":"server busy"});return}
   writeJSON(w,200,s.validate(r.Context(),a,p))
  })
+ mux.HandleFunc("GET /api/v1/paths",func(w http.ResponseWriter,r *http.Request){
+  resource,kind,err:=normalize(r.URL.Query().Get("resource"))
+  if err!=nil||kind=="asn"{writeJSON(w,400,map[string]string{"error":"IP or CIDR required"});return}
+  select{case active<-struct{}{}:defer func(){<-active}();default:writeJSON(w,429,map[string]string{"error":"server busy"});return}
+  ctx,cancel:=context.WithTimeout(r.Context(),25*time.Second);defer cancel()
+  if kind=="ip" {
+   d:=s.fetch(ctx,"network-info",resource,"")
+   var n struct{Prefix string}
+   if d.Error!=""||json.Unmarshal(d.Data,&n)!=nil {writeJSON(w,200,dataset{Error:"covering prefix unavailable",FetchedAt:time.Now().UTC()});return}
+   p,e:=netip.ParsePrefix(n.Prefix);a,_:=netip.ParseAddr(resource)
+   if e!=nil||!p.Contains(a){writeJSON(w,200,dataset{Error:"covering prefix unavailable",FetchedAt:time.Now().UTC()});return}
+   resource=p.Masked().String()
+  }
+  p,e:=netip.ParsePrefix(resource)
+  if e!=nil||(p.Addr().Is4()&&p.Bits()<16)||(p.Addr().Is6()&&p.Bits()<32){writeJSON(w,400,map[string]string{"error":"path lookup requires IPv4 /16 or longer, or IPv6 /32 or longer"});return}
+  writeJSON(w,200,s.fetch(ctx,"bgp-state",resource,""))
+ })
  mux.HandleFunc("GET /healthz",func(w http.ResponseWriter,r *http.Request){writeJSON(w,200,map[string]string{"status":"ok"})})
  mux.HandleFunc("GET /{$}",func(w http.ResponseWriter,r *http.Request){b,_:=assets.ReadFile("index.html");w.Header().Set("Content-Type","text/html; charset=utf-8");_,_=w.Write(b)})
  return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
