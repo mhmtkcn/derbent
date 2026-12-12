@@ -1,19 +1,20 @@
-# Derbent — BGP Doctor v0.3.0
+# Derbent — BGP Doctor v0.3.1
 
 Named for the historic guarded passages of the Ottoman era.
 
-Independent Internet routing diagnostics by Mehmet Akcin, founder and CEO of EdgeUno. No preferential treatment of any ASN. Intended domain: https://bgp.akcin.net (not deployed).
+Independent Internet routing diagnostics by Mehmet Akcin, founder and CEO of EdgeUno. No preferential treatment of any ASN. Public domain: https://bgp.akcin.net.
 
 ## Run
 
 Requires Go 1.23+.
 
     go test ./...
-    go run .
+    sh build.sh ./derbent
+    ./derbent
 
 Open http://127.0.0.1:8080. Alternatively build with Docker and bind port 8080 to loopback behind an HTTPS reverse proxy.
 
-    docker build -t derbent .
+    docker build --build-arg BUILD_REVISION=$(git rev-parse --short=12 HEAD) -t derbent .
     docker run --rm -p 127.0.0.1:8080:8080 derbent
 
 ## API
@@ -23,9 +24,14 @@ Open http://127.0.0.1:8080. Alternatively build with Docker and bind port 8080 t
 - GET /api/v1/diagnose?resource=1.1.1.0%2F24
 - GET /api/v1/rpki?asn=AS13335&prefix=1.1.1.0%2F24
 - GET /api/v1/paths?resource=1.1.1.0%2F24 (bounded on-demand BGP state; minimum /16 IPv4 or /32 IPv6)
+- GET /api/v1/version (release version, UTC build timestamp and revision)
 - GET /healthz
 
 ASN reports show the holder, RIS prefix counts and neighbors, recent observed prefix lists, and IRR consistency. Prefix/IP reports show observed routing status, exact origin pairs (up to 8) and per-pair RPKI validation. ASN-wide RPKI coverage is not implemented; use the separate origin-pair endpoint. Source errors and retrieval timestamps are exposed individually. Partial reports are intentional. Raw evidence retains its original source language and field names. Core UI is available in English, Spanish, Portuguese and Turkish.
+
+## Deployment and public presentation
+
+Use `sh build.sh ./derbent` for a stamped native build, then install the binary and restart the existing service. An ordinary `go build` is supported but shows the build date as not stamped; it never substitutes the current date. Day/night/system appearance is stored locally. The feedback form opens a prefilled email draft to mehmet@akcin.net; no message is sent or stored by the application. Public pages omit repository links and raw JSON panels, while preserving data attribution, retrieval times and error status. The JSON API remains available.
 
 ## Explorer
 
