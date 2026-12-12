@@ -28,10 +28,10 @@ ASN reports show the holder, RIS prefix counts and neighbors, recent observed pr
 
 ## Methodology and limitations
 
-Source: RIPE NCC RIPEstat / RIS (https://stat.ripe.net/docs/data-api/). The default routing snapshots are not real time; they may exclude low-visibility routes. Recent announced prefixes may no longer be active. Neighbor observations do not establish commercial relationships. RPKI validates origin authorization only; no leak or hijack verdict is inferred. No invented network health score. An unavailable source is not treated as zero or as a pass. Data retrieval timestamps are not observation timestamps; inspect source evidence for the latter.
+Source: RIPE NCC RIPEstat / RIS (https://stat.ripe.net/docs/data-api/ripestat-data-api). The default routing snapshots are not real time; they may exclude low-visibility routes. Recent announced prefixes may no longer be active. Neighbor observations do not establish commercial relationships. RPKI validates origin authorization only; no leak or hijack verdict is inferred. No invented network health score. An unavailable source is not treated as zero or as a pass. Data retrieval timestamps are not observation timestamps; inspect source evidence for the latter.
 
 ## Security and deployment
 
 Fixed upstream hostname, no user-supplied outbound URLs, no redirects, strict resource parsing, bounded response size, concurrency limits, shared upstream request budget, timeouts, bounded cache, nonroot container. No router credentials or private routing data. Before exposing publicly: configure TLS, per-client edge rate limits, monitoring, review provider terms, and register the sourceapp identifier with RIPE NCC as appropriate. Commercial use requires contacting RIPE NCC. This is a noncommercial prototype. Test live upstream schema, failure modes, browser behavior and deployment before publishing. No source code or deployment settings from other projects are required.
 
-License: Apache-2.0 (see LICENSE). Data remains subject to provider terms.
+License: BSD-3-Clause (see LICENSE). Data remains subject to provider terms.
