@@ -12,7 +12,7 @@ func TestNormalize(t *testing.T) {
 }
 func TestRoutes(t *testing.T){
  h:=newService().handler()
- for _,c:=range []struct{path string;status int}{{"/",200},{"/healthz",200},{"/api/v1/diagnose?resource=bad",400},{"/api/v1/rpki?asn=bad",400},{"/unknown",404}}{
+ for _,c:=range []struct{path string;status int}{{"/",200},{"/healthz",200},{"/api/v1/diagnose?resource=bad",400},{"/api/v1/rpki?asn=bad",400},{"/unknown",404},{"/api/v1/paths?resource=AS7195",400},{"/api/v1/paths?resource=0.0.0.0/0",400},{"/api/v1/paths?resource=::/0",400}}{
  r:=httptest.NewRequest(http.MethodGet,c.path,nil);w:=httptest.NewRecorder();h.ServeHTTP(w,r);if w.Code!=c.status{t.Errorf("%s: %d",c.path,w.Code)};if w.Header().Get("X-Content-Type-Options")!="nosniff"{t.Error("missing security header")}
  }
 }

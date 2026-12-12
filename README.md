@@ -1,4 +1,4 @@
-# Derbent — BGP Doctor v0.1.0
+# Derbent — BGP Doctor v0.3.0
 
 Named for the historic guarded passages of the Ottoman era.
 
@@ -22,9 +22,14 @@ Open http://127.0.0.1:8080. Alternatively build with Docker and bind port 8080 t
 - GET /api/v1/diagnose?resource=1.1.1.1
 - GET /api/v1/diagnose?resource=1.1.1.0%2F24
 - GET /api/v1/rpki?asn=AS13335&prefix=1.1.1.0%2F24
+- GET /api/v1/paths?resource=1.1.1.0%2F24 (bounded on-demand BGP state; minimum /16 IPv4 or /32 IPv6)
 - GET /healthz
 
 ASN reports show the holder, RIS prefix counts and neighbors, recent observed prefix lists, and IRR consistency. Prefix/IP reports show observed routing status, exact origin pairs (up to 8) and per-pair RPKI validation. ASN-wide RPKI coverage is not implemented; use the separate origin-pair endpoint. Source errors and retrieval timestamps are exposed individually. Partial reports are intentional. Raw evidence retains its original source language and field names. Core UI is available in English, Spanish, Portuguese and Turkish.
+
+## Explorer
+
+Tabbed overview, prefixes, connectivity, routing security and evidence. Prefix and ASN drill-down, paginated filters, individual RPKI checks, related prefixes, and on-demand observed AS paths. Path direction describes observed AS_PATH order, not contracts. Paths are grouped by observed prefix and AS sequence, sorted by observation count, and displayed up to 30 groups. Recent searches are stored only in the browser and can be cleared. No ASN-wide RPKI coverage is inferred.
 
 ## Methodology and limitations
 
