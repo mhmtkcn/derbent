@@ -97,3 +97,17 @@ func BenchmarkCachedLookup(b *testing.B){
  s:=newService();s.client.Transport=mockTransport(func(r *http.Request)(*http.Response,error){return mockResponse("{\"status\":\"ok\",\"data\":{}}"),nil});s.fetch(context.Background(),"as-overview","AS7195","")
  b.ReportAllocs();b.ResetTimer();for i:=0;i<b.N;i++{s.fetch(context.Background(),"as-overview","AS7195","")}
 }
+
+func TestSlowSourceMessage(t *testing.T){
+ s:=newService();s.client.Transport=mockTransport(func(r *http.Request)(*http.Response,error){return nil,context.DeadlineExceeded})
+ d:=s.fetch(context.Background(),"routing-status","AS13335","")
+ if d.Error!=slowSourceMsg{t.Fatalf("got %q",d.Error)}
+}
+func TestLargeSourcePayload(t *testing.T){
+ big:="{\"status\":\"ok\",\"data\":{\"x\":\""+strings.Repeat("a",5<<20)+"\"}}"
+ s:=newService();s.client.Transport=mockTransport(func(r *http.Request)(*http.Response,error){return mockResponse(big),nil})
+ if d:=s.fetch(context.Background(),"as-routing-consistency","AS13335","");d.Error!=""{t.Fatalf("5 MiB payload rejected: %s",d.Error)}
+ huge:="{\"status\":\"ok\",\"data\":{\"x\":\""+strings.Repeat("a",9<<20)+"\"}}"
+ s2:=newService();s2.client.Transport=mockTransport(func(r *http.Request)(*http.Response,error){return mockResponse(huge),nil})
+ if d:=s2.fetch(context.Background(),"as-routing-consistency","AS13335","");d.Error==""{t.Fatal("9 MiB payload accepted")}
+}

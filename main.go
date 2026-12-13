@@ -11,7 +11,8 @@ import (
  "fmt"
  "io"
  "log"
- "net/http"
+ "net"
+	"net/http"
  "net/netip"
  "net/url"
  "os"
@@ -65,6 +66,12 @@ type entry struct { value dataset; expires time.Time }
 type flight struct { done chan struct{}; value dataset }
 const cacheMaxBytes = 32 << 20
 const cacheMaxEntries = 256
+// RIPEstat can take 15+ seconds to start answering for very large networks on a cold query,
+// and some answers (as-routing-consistency for AS13335) exceed 5 MiB uncompressed.
+const upstreamMaxBytes = 8 << 20
+const upstreamHeaderWait = 25 * time.Second
+const upstreamTotalWait = 30 * time.Second
+const slowSourceMsg = "RIPEstat did not answer in time; very large networks can take a while, so try again in a minute"
 
 type service struct {
  client *http.Client
@@ -92,8 +99,8 @@ func newService() *service {
  tr.MaxConnsPerHost=4
  tr.MaxIdleConnsPerHost=4
  tr.MaxIdleConns=8
- tr.ResponseHeaderTimeout=8*time.Second
- s:=&service{client:&http.Client{Transport:tr,Timeout:12*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}},cache:make(map[string]entry),inflight:make(map[string]*flight),slots:make(chan struct{},4),budget:make(chan struct{},12)}
+ tr.ResponseHeaderTimeout=upstreamHeaderWait
+ s:=&service{client:&http.Client{Transport:tr,Timeout:upstreamTotalWait,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}},cache:make(map[string]entry),inflight:make(map[string]*flight),slots:make(chan struct{},4),budget:make(chan struct{},12)}
  for i:=0;i<12;i++ { s.budget<-struct{}{} }
  go func(){ t:=time.NewTicker(time.Second); defer t.Stop(); for range t.C { select {case s.budget<-struct{}{}:default:} } }()
  return s
@@ -122,7 +129,7 @@ func (s *service) cachedFetch(ctx context.Context,u string) dataset {
   f=&flight{done:make(chan struct{})}
   s.inflight[u]=f
   go func(){
-   shared,cancel:=context.WithTimeout(context.Background(),15*time.Second);defer cancel()
+   shared,cancel:=context.WithTimeout(context.Background(),upstreamTotalWait);defer cancel()
    d:=s.fetchUpstream(shared,u)
    s.mu.Lock()
    if d.Error==""{s.putCache(u,d,time.Now().UTC())}
@@ -154,6 +161,10 @@ func(s *service) putCache(k string,d dataset,now time.Time){
  }
  s.cache[k]=entry{d,now.Add(5*time.Minute)};s.cacheBytes+=cost
 }
+func isTimeout(err error) bool {
+ var ne net.Error
+ return errors.Is(err,context.DeadlineExceeded)||(errors.As(err,&ne)&&ne.Timeout())
+}
 func (s *service) fetchUpstream(ctx context.Context,u string) dataset {
  now:=time.Now().UTC()
  fail:=func(msg string)dataset{return dataset{Error:msg,FetchedAt:now}}
@@ -163,11 +174,12 @@ func (s *service) fetchUpstream(ctx context.Context,u string) dataset {
  if err!=nil{return fail("request failed")}
  req.Header.Set("User-Agent","Derbent/"+version+" (+https://bgp.akcin.net)")
  resp,err:=s.client.Do(req)
- if err!=nil{return fail("source unavailable")}
+ if err!=nil{if isTimeout(err){return fail(slowSourceMsg)};return fail("source unavailable")}
  defer resp.Body.Close()
  if resp.StatusCode!=200{return fail(fmt.Sprintf("source returned HTTP %d",resp.StatusCode))}
- body,err:=io.ReadAll(io.LimitReader(resp.Body,(2<<20)+1))
- if err!=nil||len(body)>2<<20{return fail("source response too large or incomplete")}
+ body,err:=io.ReadAll(io.LimitReader(resp.Body,upstreamMaxBytes+1))
+ if err!=nil&&isTimeout(err){return fail(slowSourceMsg)}
+ if err!=nil||len(body)>upstreamMaxBytes{return fail("source response too large or incomplete")}
  var envelope struct { Status string; Data json.RawMessage }
  if json.Unmarshal(body,&envelope)!=nil||envelope.Status!="ok"||len(envelope.Data)==0||string(envelope.Data)=="null"{return fail("source returned no usable data")}
  d:=dataset{Data:envelope.Data,FetchedAt:time.Now().UTC()}
