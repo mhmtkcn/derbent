@@ -49,10 +49,10 @@ func TestStaticCompressionAndETag(t *testing.T){
  r:=httptest.NewRequest("GET","/",nil);r.Header.Set("Accept-Encoding","gzip")
  w:=httptest.NewRecorder();h.ServeHTTP(w,r)
  if w.Code!=200||w.Header().Get("Content-Encoding")!="gzip"||w.Header().Get("ETag")==""{t.Fatal(w.Code,w.Header())}
- z,e:=gzip.NewReader(w.Body);if e!=nil{t.Fatal(e)};defer z.Close()
+ compressedSize:=w.Body.Len();z,e:=gzip.NewReader(w.Body);if e!=nil{t.Fatal(e)};defer z.Close()
  raw,e:=io.ReadAll(z);if e!=nil{t.Fatal(e)};expected,_:=assets.ReadFile("index.html")
  if !bytes.Equal(raw,expected){t.Fatal("decompressed asset differs")}
- t.Logf("HTML: %d bytes uncompressed, %d bytes gzip",len(raw),w.Body.Len())
+ t.Logf("HTML: %d bytes uncompressed, %d bytes gzip",len(raw),compressedSize)
  r=httptest.NewRequest("GET","/",nil);r.Header.Set("If-None-Match",w.Header().Get("ETag"))
  v:=httptest.NewRecorder();h.ServeHTTP(v,r)
  if v.Code!=304||v.Body.Len()!=0{t.Fatal("conditional request failed")}
