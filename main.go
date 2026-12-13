@@ -12,11 +12,35 @@ import (
  "net/netip"
  "net/url"
  "os"
+ "runtime/debug"
  "strconv"
  "strings"
  "sync"
  "time"
 )
+
+const version = "0.3.1"
+
+// Build metadata is injected by build.sh or the Docker build. Never substitute
+// process start time or the current request time for the compilation date.
+var buildDate string
+var buildRevision string
+
+type versionInfo struct {
+ Version string `json:"version"`
+ BuildDate string `json:"build_date"`
+ Revision string `json:"revision"`
+}
+
+func currentVersion() versionInfo {
+ v:=versionInfo{Version:version,Revision:buildRevision}
+ if stamp,e:=time.Parse(time.RFC3339,buildDate);e==nil {v.BuildDate=stamp.UTC().Format(time.RFC3339)}
+ if info,ok:=debug.ReadBuildInfo();ok && v.Revision=="" {
+  for _,s:=range info.Settings {if s.Key=="vcs.revision" {v.Revision=s.Value;break}}
+ }
+ if len(v.Revision)>12 {v.Revision=v.Revision[:12]}
+ return v
+}
 
 //go:embed index.html
 var assets embed.FS
@@ -76,7 +100,7 @@ func (s *service) fetch(ctx context.Context, endpoint, resource, prefix string) 
  select {case s.slots<-struct{}{}:defer func(){<-s.slots}();case <-ctx.Done():return fail("request timed out")}
  req,err:=http.NewRequestWithContext(ctx,http.MethodGet,u,nil)
  if err!=nil{return fail("request failed")}
- req.Header.Set("User-Agent","Derbent/0.1 (+https://bgp.akcin.net)")
+ req.Header.Set("User-Agent","Derbent/"+version+" (+https://bgp.akcin.net)")
  resp,err:=s.client.Do(req)
  if err!=nil{return fail("source unavailable")}
  defer resp.Body.Close()
@@ -164,6 +188,7 @@ func (s *service) handler() http.Handler {
   if e!=nil||(p.Addr().Is4()&&p.Bits()<16)||(p.Addr().Is6()&&p.Bits()<32){writeJSON(w,400,map[string]string{"error":"path lookup requires IPv4 /16 or longer, or IPv6 /32 or longer"});return}
   writeJSON(w,200,s.fetch(ctx,"bgp-state",resource,""))
  })
+ mux.HandleFunc("GET /api/v1/version",func(w http.ResponseWriter,r *http.Request){writeJSON(w,200,currentVersion())})
  mux.HandleFunc("GET /healthz",func(w http.ResponseWriter,r *http.Request){writeJSON(w,200,map[string]string{"status":"ok"})})
  mux.HandleFunc("GET /{$}",func(w http.ResponseWriter,r *http.Request){b,_:=assets.ReadFile("index.html");w.Header().Set("Content-Type","text/html; charset=utf-8");_,_=w.Write(b)})
  return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
