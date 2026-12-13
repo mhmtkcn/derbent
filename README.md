@@ -4,6 +4,11 @@ Named for the historic guarded passages of the Ottoman era.
 
 Independent Internet routing diagnostics by Mehmet Akcin, founder and CEO of EdgeUno. No preferential treatment of any ASN. Public domain: https://bgp.akcin.net.
 
+> **Before production use.** Use this software at your own risk. We
+> recommend testing each release in a staging environment that mirrors
+> production. In particular, verify routing results against independent
+> sources.
+
 ## Run
 
 Requires Go 1.23+.
