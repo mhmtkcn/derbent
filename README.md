@@ -1,4 +1,4 @@
-# Derbent — BGP Doctor v0.3.1
+# Derbent — BGP Doctor v0.4.0
 
 Named for the historic guarded passages of the Ottoman era.
 
@@ -25,6 +25,7 @@ Open http://127.0.0.1:8080. Alternatively build with Docker and bind port 8080 t
 - GET /api/v1/rpki?asn=AS13335&prefix=1.1.1.0%2F24
 - GET /api/v1/paths?resource=1.1.1.0%2F24 (bounded on-demand BGP state; minimum /16 IPv4 or /32 IPv6)
 - GET /api/v1/version (release version, UTC build timestamp and revision)
+- GET /api/v1/diagnose-stream?resource=AS7195 (NDJSON: start, dataset updates, done)
 - GET /healthz
 
 ASN reports show the holder, RIS prefix counts and neighbors, recent observed prefix lists, and IRR consistency. Prefix/IP reports show observed routing status, exact origin pairs (up to 8) and per-pair RPKI validation. ASN-wide RPKI coverage is not implemented; use the separate origin-pair endpoint. Source errors and retrieval timestamps are exposed individually. Partial reports are intentional. Raw evidence retains its original source language and field names. Core UI is available in English, Spanish, Portuguese and Turkish.
@@ -46,3 +47,7 @@ Source: RIPE NCC RIPEstat / RIS (https://stat.ripe.net/docs/data-api/ripestat-da
 Fixed upstream hostname, no user-supplied outbound URLs, no redirects, strict resource parsing, bounded response size, concurrency limits, shared upstream request budget, timeouts, bounded cache, nonroot container. No router credentials or private routing data. Before exposing publicly: configure TLS, per-client edge rate limits, monitoring, review provider terms, and register the sourceapp identifier with RIPE NCC as appropriate. Commercial use requires contacting RIPE NCC. This is a noncommercial prototype. Test live upstream schema, failure modes, browser behavior and deployment before publishing. No source code or deployment settings from other projects are required.
 
 License: BSD-3-Clause (see LICENSE). Data remains subject to provider terms.
+
+## Performance
+
+The embedded homepage is gzip-compressed once per process and revalidated with ETags. Routing results remain no-store at the HTTP layer. Upstream queries share in-flight work, have a bounded shared timeout and preserve the existing global rate budget; successful source payloads use a five-minute cache limited to 32 MiB of estimated retained content and 256 entries. The browser renders incoming summaries progressively and builds expensive prefix/neighbor views on demand. Streaming requires buffering to be disabled on the reverse proxy. The legacy JSON endpoint remains available. Run `go test -race ./...` and `go test -bench=. -benchmem` for local performance checks. Cold requests still depend on RIPEstat; no production latency claims are made.

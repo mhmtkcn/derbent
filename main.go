@@ -1,7 +1,10 @@
 package main
 
 import (
+ "bytes"
+ "compress/gzip"
  "context"
+ "crypto/sha256"
  "embed"
  "encoding/json"
  "errors"
@@ -19,7 +22,7 @@ import (
  "time"
 )
 
-const version = "0.3.1"
+const version = "0.4.0"
 
 // Build metadata is injected by build.sh or the Docker build. Never substitute
 // process start time or the current request time for the compilation date.
@@ -59,10 +62,16 @@ type report struct {
 }
 type validation struct { ASN string; Prefix string; Status string; Detail string }
 type entry struct { value dataset; expires time.Time }
+type flight struct { done chan struct{}; value dataset }
+const cacheMaxBytes = 32 << 20
+const cacheMaxEntries = 256
+
 type service struct {
  client *http.Client
  mu sync.Mutex
  cache map[string]entry
+ cacheBytes int
+ inflight map[string]*flight
  slots chan struct{}
  budget chan struct{}
 }
@@ -81,8 +90,10 @@ func newService() *service {
  tr:=http.DefaultTransport.(*http.Transport).Clone()
  tr.Proxy=nil
  tr.MaxConnsPerHost=4
+ tr.MaxIdleConnsPerHost=4
+ tr.MaxIdleConns=8
  tr.ResponseHeaderTimeout=8*time.Second
- s:=&service{client:&http.Client{Transport:tr,Timeout:12*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}},cache:make(map[string]entry),slots:make(chan struct{},4),budget:make(chan struct{},12)}
+ s:=&service{client:&http.Client{Transport:tr,Timeout:12*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}},cache:make(map[string]entry),inflight:make(map[string]*flight),slots:make(chan struct{},4),budget:make(chan struct{},12)}
  for i:=0;i<12;i++ { s.budget<-struct{}{} }
  go func(){ t:=time.NewTicker(time.Second); defer t.Stop(); for range t.C { select {case s.budget<-struct{}{}:default:} } }()
  return s
@@ -92,9 +103,59 @@ func (s *service) fetch(ctx context.Context, endpoint, resource, prefix string) 
  if prefix!="" { q.Set("prefix",prefix) }
  if endpoint=="announced-prefixes" { q.Set("starttime",time.Now().UTC().Add(-24*time.Hour).Format("2006-01-02")) }
  u:="https://stat.ripe.net/data/"+endpoint+"/data.json?"+q.Encode()
+ return s.cachedFetch(ctx,u)
+}
+
+// Coalesce identical upstream requests. Callers cancel independently; shared
+// work is bounded in both duration and concurrency.
+func (s *service) cachedFetch(ctx context.Context,u string) dataset {
  now:=time.Now().UTC()
- s.mu.Lock(); e,ok:=s.cache[u]; s.mu.Unlock()
- if ok && now.Before(e.expires) { return e.value }
+ if ctx.Err()!=nil{return dataset{Error:"request timed out",FetchedAt:now}}
+ s.mu.Lock()
+ if e,ok:=s.cache[u];ok {
+  if now.Before(e.expires){s.mu.Unlock();return e.value}
+  s.removeCache(u)
+ }
+ f,exists:=s.inflight[u]
+ if !exists {
+  if len(s.inflight)>=64{s.mu.Unlock();return dataset{Error:"upstream queue busy; retry later",FetchedAt:now}}
+  f=&flight{done:make(chan struct{})}
+  s.inflight[u]=f
+  go func(){
+   shared,cancel:=context.WithTimeout(context.Background(),15*time.Second);defer cancel()
+   d:=s.fetchUpstream(shared,u)
+   s.mu.Lock()
+   if d.Error==""{s.putCache(u,d,time.Now().UTC())}
+   f.value=d
+   delete(s.inflight,u)
+   close(f.done)
+   s.mu.Unlock()
+  }()
+ }
+ s.mu.Unlock()
+ select {
+ case <-f.done:return f.value
+ case <-ctx.Done():return dataset{Error:"request timed out",FetchedAt:time.Now().UTC()}
+ }
+}
+
+// Cache accounting includes retained payload and a conservative entry estimate.
+// These helpers require s.mu.
+func cacheCost(k string,d dataset)int{return len(k)+len(d.Data)+len(d.Error)+256}
+func(s *service) removeCache(k string){if e,ok:=s.cache[k];ok{s.cacheBytes-=cacheCost(k,e.value);delete(s.cache,k)}}
+func(s *service) putCache(k string,d dataset,now time.Time){
+ cost:=cacheCost(k,d);if cost>cacheMaxBytes{return}
+ s.removeCache(k)
+ for key,e:=range s.cache{if !now.Before(e.expires){s.removeCache(key)}}
+ for len(s.cache)>=cacheMaxEntries||s.cacheBytes+cost>cacheMaxBytes{
+  var oldest string;var expires time.Time
+  for key,e:=range s.cache{if oldest==""||e.expires.Before(expires){oldest=key;expires=e.expires}}
+  if oldest==""{break};s.removeCache(oldest)
+ }
+ s.cache[k]=entry{d,now.Add(5*time.Minute)};s.cacheBytes+=cost
+}
+func (s *service) fetchUpstream(ctx context.Context,u string) dataset {
+ now:=time.Now().UTC()
  fail:=func(msg string)dataset{return dataset{Error:msg,FetchedAt:now}}
  select {case <-s.budget:case <-ctx.Done():return fail("request timed out");default:return fail("upstream rate budget exhausted; retry later")}
  select {case s.slots<-struct{}{}:defer func(){<-s.slots}();case <-ctx.Done():return fail("request timed out")}
@@ -110,17 +171,15 @@ func (s *service) fetch(ctx context.Context, endpoint, resource, prefix string) 
  var envelope struct { Status string; Data json.RawMessage }
  if json.Unmarshal(body,&envelope)!=nil||envelope.Status!="ok"||len(envelope.Data)==0||string(envelope.Data)=="null"{return fail("source returned no usable data")}
  d:=dataset{Data:envelope.Data,FetchedAt:time.Now().UTC()}
- s.mu.Lock()
- if len(s.cache)>=256 { for k,v:=range s.cache { if now.After(v.expires){delete(s.cache,k)} }; if len(s.cache)>=256 { for k:=range s.cache {delete(s.cache,k);break} } }
- s.cache[u]=entry{d,now.Add(5*time.Minute)}
- s.mu.Unlock()
+
  return d
 }
-func (s *service) diagnose(ctx context.Context,r,k string) report {
+func (s *service) diagnose(ctx context.Context,r,k string) report { return s.diagnoseProgress(ctx,r,k,nil) }
+func (s *service) diagnoseProgress(ctx context.Context,r,k string,emit func(string,dataset)) report {
  out:=report{Resource:r,Kind:k,GeneratedAt:time.Now().UTC(),Datasets:map[string]dataset{},RPKI:[]validation{}}
  target:=r
  if k=="ip" {
-  d:=s.fetch(ctx,"network-info",r,"");out.Datasets["network-info"]=d
+  d:=s.fetch(ctx,"network-info",r,"");out.Datasets["network-info"]=d;if emit!=nil{emit("network-info",d)}
   var n struct{ Prefix string }
   if json.Unmarshal(d.Data,&n)!=nil||n.Prefix=="" {return out}
   p,err:=netip.ParsePrefix(n.Prefix); a,_:=netip.ParseAddr(r)
@@ -130,17 +189,21 @@ func (s *service) diagnose(ctx context.Context,r,k string) report {
  if k=="asn" { endpoints=[]string{"as-overview","routing-status","announced-prefixes","asn-neighbours","as-routing-consistency"} }
  var wg sync.WaitGroup
  var mu sync.Mutex
- for _,ep:=range endpoints { wg.Add(1);go func(ep string){defer wg.Done();d:=s.fetch(ctx,ep,target,"");mu.Lock();out.Datasets[ep]=d;mu.Unlock()}(ep) };wg.Wait()
+ for _,ep:=range endpoints { wg.Add(1);go func(ep string){defer wg.Done();d:=s.fetch(ctx,ep,target,"");mu.Lock();out.Datasets[ep]=d;if emit!=nil{emit(ep,d)};mu.Unlock()}(ep) };wg.Wait()
  // Exact origin pairs from routing-status only; never assume an enclosing prefix is announced.
  if k!="asn" {
   var routing struct{ Origins []struct{ Origin json.RawMessage } }
   if json.Unmarshal(out.Datasets["routing-status"].Data,&routing)==nil {
+   seen:=map[string]bool{}
+   var origins []string
    for _,o:=range routing.Origins {
     a,kind,err:=normalize(strings.Trim(string(o.Origin),"\""))
-    if err!=nil||kind!="asn"{continue}
-    if len(out.RPKI)>=8{break}
-    out.RPKI=append(out.RPKI,s.validate(ctx,a,target))
+    if err!=nil||kind!="asn"||seen[a]{continue}
+    if len(origins)>=8{break};seen[a]=true;origins=append(origins,a)
    }
+   out.RPKI=make([]validation,len(origins))
+   for i,a:=range origins{wg.Add(1);go func(i int,a string){defer wg.Done();out.RPKI[i]=s.validate(ctx,a,target)}(i,a)}
+   wg.Wait()
   }
  }
  return out
@@ -155,6 +218,30 @@ func (s *service) validate(ctx context.Context,asn,prefix string) validation {
 func writeJSON(w http.ResponseWriter,status int,data any){
  w.Header().Set("Content-Type","application/json; charset=utf-8");w.WriteHeader(status);_ = json.NewEncoder(w).Encode(data)
 }
+
+// Static page is compressed once at startup; weak ETags identify the same
+// representation regardless of content encoding. API results remain no-store.
+func gzipAccepted(value string) bool {
+ explicit,wildcard:=-1.0,-1.0
+ for _,part:=range strings.Split(value,","){
+  fields:=strings.Split(part,";");name:=strings.ToLower(strings.TrimSpace(fields[0]));q:=1.0
+  for _,field:=range fields[1:]{kv:=strings.SplitN(strings.TrimSpace(field),"=",2);if len(kv)==2&&strings.EqualFold(kv[0],"q"){v,e:=strconv.ParseFloat(kv[1],64);if e!=nil||v<0||v>1{q=0}else{q=v}}}
+  switch name{case "gzip":explicit=q;case "*":wildcard=q}
+ }
+ if explicit>=0{return explicit>0};return wildcard>0
+}
+func staticPage() http.HandlerFunc {
+ raw,err:=assets.ReadFile("index.html");if err!=nil{panic(err)}
+ var b bytes.Buffer;z,_:=gzip.NewWriterLevel(&b,gzip.BestCompression);_,_=z.Write(raw);_ = z.Close()
+ compressed:=b.Bytes();etag:=fmt.Sprintf("W/\"%x\"",sha256.Sum256(raw))
+ return func(w http.ResponseWriter,r *http.Request){
+  h:=w.Header();h.Set("Content-Type","text/html; charset=utf-8");h.Set("Cache-Control","public, max-age=0, must-revalidate");h.Set("ETag",etag);h.Add("Vary","Accept-Encoding")
+  for _,tag:=range strings.Split(r.Header.Get("If-None-Match"),","){tag=strings.TrimSpace(tag);if tag=="*"||strings.TrimPrefix(tag,"W/")==strings.TrimPrefix(etag,"W/"){w.WriteHeader(http.StatusNotModified);return}}
+  data:=raw;if gzipAccepted(r.Header.Get("Accept-Encoding")){h.Set("Content-Encoding","gzip");data=compressed}
+  h.Set("Content-Length",strconv.Itoa(len(data)));if r.Method!="HEAD"{_,_=w.Write(data)}
+ }
+}
+
 func (s *service) handler() http.Handler {
  mux:=http.NewServeMux()
  active:=make(chan struct{},8)
@@ -164,6 +251,19 @@ func (s *service) handler() http.Handler {
   select{case active<-struct{}{}:defer func(){<-active}();default:writeJSON(w,429,map[string]string{"error":"server busy; retry later"});return}
   ctx,cancel:=context.WithTimeout(r.Context(),35*time.Second);defer cancel()
   writeJSON(w,200,s.diagnose(ctx,resource,kind))
+ })
+ mux.HandleFunc("GET /api/v1/diagnose-stream",func(w http.ResponseWriter,r *http.Request){
+  resource,kind,err:=normalize(r.URL.Query().Get("resource"))
+  if err!=nil{writeJSON(w,400,map[string]string{"error":err.Error()});return}
+  select{case active<-struct{}{}:defer func(){<-active}();default:writeJSON(w,429,map[string]string{"error":"server busy; retry later"});return}
+  flusher,ok:=w.(http.Flusher);if !ok{writeJSON(w,501,map[string]string{"error":"streaming unavailable"});return}
+  ctx,cancel:=context.WithTimeout(r.Context(),35*time.Second);defer cancel()
+  w.Header().Set("Content-Type","application/x-ndjson; charset=utf-8");w.Header().Set("X-Accel-Buffering","no")
+  enc:=json.NewEncoder(w)
+  send:=func(v any){if ctx.Err()==nil{if enc.Encode(v)!=nil{cancel();return};flusher.Flush()}}
+  send(map[string]any{"type":"start","resource":resource,"kind":kind})
+  result:=s.diagnoseProgress(ctx,resource,kind,func(name string,d dataset){send(map[string]any{"type":"dataset","name":name,"dataset":d})})
+  send(map[string]any{"type":"done","generatedAt":result.GeneratedAt,"rpki":result.RPKI})
  })
  mux.HandleFunc("GET /api/v1/rpki",func(w http.ResponseWriter,r *http.Request){
   a,k,e:=normalize(r.URL.Query().Get("asn"));p,pk,pe:=normalize(r.URL.Query().Get("prefix"))
@@ -190,7 +290,7 @@ func (s *service) handler() http.Handler {
  })
  mux.HandleFunc("GET /api/v1/version",func(w http.ResponseWriter,r *http.Request){writeJSON(w,200,currentVersion())})
  mux.HandleFunc("GET /healthz",func(w http.ResponseWriter,r *http.Request){writeJSON(w,200,map[string]string{"status":"ok"})})
- mux.HandleFunc("GET /{$}",func(w http.ResponseWriter,r *http.Request){b,_:=assets.ReadFile("index.html");w.Header().Set("Content-Type","text/html; charset=utf-8");_,_=w.Write(b)})
+ mux.HandleFunc("GET /{$}",staticPage())
  return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
   w.Header().Set("X-Content-Type-Options","nosniff")
   w.Header().Set("Referrer-Policy","no-referrer")

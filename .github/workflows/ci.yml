@@ -16,4 +16,6 @@ jobs:
           cache: false
       - run: go vet ./...
       - run: go test -race ./...
+      - run: go test -run '^TestStaticCompressionAndETag$' -v
+      - run: go test -run '^$' -bench=. -benchmem -benchtime=200ms
       - run: sh build.sh ./derbent
