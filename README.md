@@ -56,3 +56,7 @@ License: BSD-3-Clause (see LICENSE). Data remains subject to provider terms.
 ## Performance
 
 The embedded homepage is gzip-compressed once per process and revalidated with ETags. Routing results remain no-store at the HTTP layer. Upstream queries share in-flight work, have a bounded shared timeout and preserve the existing global rate budget; successful source payloads use a five-minute cache limited to 32 MiB of estimated retained content and 256 entries. The browser renders incoming summaries progressively and builds expensive prefix/neighbor views on demand. Streaming requires buffering to be disabled on the reverse proxy. The legacy JSON endpoint remains available. Run `go test -race ./...` and `go test -bench=. -benchmem` for local performance checks. Cold requests still depend on RIPEstat; no production latency claims are made. Upstream answers may be up to 8 MiB uncompressed, and Derbent waits up to 25 seconds for RIPEstat to start answering (30 seconds per request), because cold queries for very large networks are slow; RIPEstat caches them, so a retry is usually fast. A source that does not answer in time is reported as such rather than as a negative finding.
+
+## Project information
+
+Project overview: [Derbent](https://mehmet.akcin.net/tools/derbent/), an open-source project by [Mehmet Akcin](https://mehmet.akcin.net/).
