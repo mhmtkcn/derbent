@@ -11,7 +11,7 @@ Independent Internet routing diagnostics by Mehmet Akcin, founder and CEO of Edg
 
 ## Run
 
-Requires Go 1.23+.
+Requires Go 1.27.5+.
 
     go test ./...
     sh build.sh ./derbent
